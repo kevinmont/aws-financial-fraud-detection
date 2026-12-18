@@ -180,11 +180,8 @@ resource "aws_iam_role_policy" "inspection" {
   })
 }
 
-resource "aws_iam_role_policy" "service_writes" {
-  for_each = local.privileged
-  role     = aws_iam_role.github[each.key].name
-  name     = "manage-fraud-service-configuration"
-  policy = jsonencode({
+locals {
+  service_write_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
@@ -233,6 +230,23 @@ resource "aws_iam_role_policy" "service_writes" {
       }
     ]
   })
+}
+
+resource "aws_iam_role_policy" "service_writes" {
+  for_each = toset(["aws-demo"])
+  role     = aws_iam_role.github[each.key].name
+  name     = "manage-fraud-service-configuration"
+  policy   = local.service_write_policy
+}
+
+resource "aws_iam_policy" "destroy_service_writes" {
+  name   = "${var.name_prefix}-destroy-service-configuration"
+  policy = local.service_write_policy
+}
+
+resource "aws_iam_role_policy_attachment" "destroy_service_writes" {
+  role       = aws_iam_role.github["aws-destroy"].name
+  policy_arn = aws_iam_policy.destroy_service_writes.arn
 }
 
 resource "aws_iam_role_policy" "cleanup" {
