@@ -108,7 +108,7 @@ resource "aws_lambda_function" "java" {
   source_code_hash               = try(filebase64sha256(local.java_zip), null)
   memory_size                    = 1024
   timeout                        = 15
-  reserved_concurrent_executions = 10
+  reserved_concurrent_executions = var.use_reserved_concurrency ? 10 : -1
   layers                         = ["arn:aws:lambda:us-east-1:615299751070:layer:AWSOpenTelemetryDistroJava:20"]
 
   tracing_config { mode = "Active" }
@@ -147,7 +147,7 @@ resource "aws_lambda_function" "worker" {
   source_code_hash               = try(filebase64sha256(local.worker_zip), null)
   memory_size                    = 512
   timeout                        = 10
-  reserved_concurrent_executions = 4
+  reserved_concurrent_executions = var.use_reserved_concurrency ? 4 : -1
   layers                         = ["arn:aws:lambda:us-east-1:615299751070:layer:AWSOpenTelemetryDistroPython:35"]
 
   tracing_config { mode = "Active" }
@@ -180,7 +180,7 @@ resource "aws_lambda_event_source_mapping" "worker" {
   function_response_types = ["ReportBatchItemFailures"]
 
   scaling_config {
-    maximum_concurrency = 4
+    maximum_concurrency = var.use_reserved_concurrency ? 4 : 2
   }
 
   depends_on = [aws_iam_role_policy.worker]

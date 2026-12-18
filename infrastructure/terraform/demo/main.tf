@@ -67,6 +67,12 @@ variable "enable_alert_capture" {
   default     = true
 }
 
+variable "use_reserved_concurrency" {
+  description = "Reserve 14 Lambda slots only for accounts with sufficient regional quota. The default demo works with a shared quota of ten."
+  type        = bool
+  default     = false
+}
+
 provider "aws" {
   region              = "us-east-1"
   allowed_account_ids = [var.aws_account_id]

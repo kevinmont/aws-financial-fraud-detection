@@ -45,11 +45,37 @@ run "event_pipeline" {
   }
 
   assert {
+    condition = (
+      aws_lambda_function.java.reserved_concurrent_executions == -1 &&
+      aws_lambda_function.worker.reserved_concurrent_executions == -1 &&
+      aws_lambda_event_source_mapping.worker.scaling_config[0].maximum_concurrency == 2
+    )
+    error_message = "The default demo must use shared concurrency with a two-worker cap."
+  }
+
+  assert {
     condition = alltrue([
       for route, settings in aws_apigatewayv2_route.demo :
       settings.authorization_type == (route == "GET /health" ? "NONE" : "JWT")
     ])
     error_message = "Every application operation except liveness requires the Cognito JWT authorizer."
+  }
+}
+
+run "explicit_reserved_concurrency" {
+  command = plan
+
+  variables {
+    use_reserved_concurrency = true
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.java.reserved_concurrent_executions == 10 &&
+      aws_lambda_function.worker.reserved_concurrent_executions == 4 &&
+      aws_lambda_event_source_mapping.worker.scaling_config[0].maximum_concurrency == 4
+    )
+    error_message = "Reservation opt-in must preserve the reviewable 10/4 split and worker cap."
   }
 }
 

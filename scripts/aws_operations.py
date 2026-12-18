@@ -33,10 +33,13 @@ def preflight(account):
     try:
         limits = run_aws("lambda", "get-account-settings", "--query", "AccountLimit")
         unreserved = limits["UnreservedConcurrentExecutions"]
-        if unreserved >= 114:
-            print(f"PASS Lambda has {unreserved} unreserved slots for a first deployment requiring 14 reservations")
+        reserve = os.environ.get("TF_VAR_use_reserved_concurrency") == "true"
+        minimum = 114 if reserve else 3
+        if unreserved >= minimum:
+            plan = "14 reservations" if reserve else "shared concurrency and up to two queue consumers"
+            print(f"PASS Lambda has {unreserved} unreserved slots for {plan}")
         else:
-            checks.append(f"Lambda has {unreserved} unreserved slots. A first deployment requires 114 before reservation.")
+            checks.append(f"Lambda has {unreserved} unreserved slots. The selected deployment needs {minimum}.")
     except subprocess.CalledProcessError:
         checks.append("Could not read the regional Lambda account limit. Check lambda:GetAccountSettings.")
 

@@ -146,14 +146,14 @@ resource "aws_apigatewayv2_stage" "default" {
   auto_deploy = true
 
   default_route_settings {
-    throttling_rate_limit  = 10
-    throttling_burst_limit = 20
+    throttling_rate_limit  = var.use_reserved_concurrency ? 10 : 4
+    throttling_burst_limit = var.use_reserved_concurrency ? 20 : 4
   }
 
   route_settings {
     route_key              = aws_apigatewayv2_route.demo["GET /health"].route_key
     throttling_rate_limit  = 2
-    throttling_burst_limit = 4
+    throttling_burst_limit = var.use_reserved_concurrency ? 4 : 2
   }
 
   access_log_settings {
