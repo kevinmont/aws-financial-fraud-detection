@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Synthetic fraud demo event envelopes",
+  "oneOf": [
+    { "$ref": "#/$defs/TransactionCreated" },
+    { "$ref": "#/$defs/FraudAlert" }
+  ],
+  "$defs": {
+    "Envelope": {
+      "type": "object",
+      "required": ["schemaVersion", "eventType", "eventId", "transactionId", "occurredAt", "correlationId", "traceparent"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "eventType": { "type": "string" },
+        "eventId": { "type": "string", "maxLength": 64 },
+        "transactionId": { "type": "string", "format": "uuid" },
+        "occurredAt": { "type": "string", "format": "date-time" },
+        "correlationId": { "type": "string", "format": "uuid" },
+        "traceparent": { "type": "string", "pattern": "^$|^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$" }
+      }
+    },
+    "TransactionCreated": {
+      "allOf": [
+        { "$ref": "#/$defs/Envelope" },
+        {
+          "properties": {
+            "eventType": { "const": "TransactionCreated" },
+            "eventId": { "pattern": ":created:v1$" }
+          }
+        }
+      ]
+    },
+    "FraudAlert": {
+      "allOf": [
+        { "$ref": "#/$defs/Envelope" },
+        {
+          "required": ["decisionId", "outcome", "ruleVersion"],
+          "properties": {
+            "eventType": { "const": "FraudAlert" },
+            "eventId": { "pattern": ":decision:1$" },
+            "decisionId": { "type": "string", "pattern": ":1$" },
+            "outcome": { "enum": ["REVIEW", "REJECTED"] },
+            "ruleVersion": { "type": "string", "minLength": 1, "maxLength": 32 }
+          }
+        }
+      ]
+    }
+  }
+}

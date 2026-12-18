@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/@angular/cli/lib/config/schema.json",
+  "version": 1,
+  "projects": {
+    "fraud-console": {
+      "projectType": "application",
+      "root": "",
+      "sourceRoot": "src",
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "browser": "src/main.ts",
+            "index": "src/index.html",
+            "tsConfig": "tsconfig.json",
+            "outputPath": "dist/fraud-console",
+            "styles": ["src/styles.css"],
+            "optimization": { "scripts": true, "styles": { "minify": true, "inlineCritical": false }, "fonts": false },
+            "outputHashing": "all",
+            "sourceMap": false
+          },
+          "configurations": {
+            "production": {},
+            "local": { "fileReplacements": [{ "replace": "src/environment.ts", "with": "src/environment.local.ts" }] }
+          },
+          "defaultConfiguration": "production"
+        }
+      }
+    }
+  }
+}

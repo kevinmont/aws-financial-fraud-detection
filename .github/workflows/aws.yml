@@ -1,0 +1,183 @@
+name: Plan and apply approved AWS changes
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: AWS operation
+        type: choice
+        default: plan
+        options: [plan, deploy, destroy, restore, restore-destroy]
+      restore_table:
+        description: Temporary table name for recovery operations
+        type: string
+      restore_time:
+        description: UTC recovery point for recovery operations
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fraud-aws-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  FRAUD_PLAN_MODE: ${{ inputs.operation == 'plan' && 'deploy' || inputs.operation }}
+  FRAUD_RESTORE_TABLE: ${{ inputs.restore_table }}
+  FRAUD_RESTORE_TIME: ${{ inputs.restore_time }}
+  AWS_PAGER: ''
+
+jobs:
+  local:
+    if: github.ref == 'refs/heads/main' && (inputs.operation == 'plan' || inputs.operation == 'deploy')
+    uses: ./.github/workflows/ci.yml
+
+  plan:
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.local.result == 'success' || needs.local.result == 'skipped') }}
+    needs: local
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: aws-plan
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      FRAUD_AWS_ACCOUNT_ID: ${{ vars.FRAUD_AWS_ACCOUNT_ID }}
+      FRAUD_TF_STATE_BUCKET: ${{ vars.FRAUD_TF_STATE_BUCKET }}
+      FRAUD_TF_STATE_PREFIX: ${{ vars.FRAUD_TF_STATE_PREFIX || 'fraud-demo' }}
+      TF_VAR_name_prefix: ${{ vars.FRAUD_NAME_PREFIX || 'fraud-demo' }}
+      TF_VAR_cursor_key_version: ${{ vars.FRAUD_CURSOR_KEY_VERSION || '1' }}
+    outputs:
+      plan-prefix: ${{ steps.save.outputs.plan-prefix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: '1.16.7'
+          terraform_wrapper: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.FRAUD_PLAN_MODE == 'deploy'
+        with:
+          name: application
+          path: .build
+      - name: Extract credential-free artifacts
+        if: env.FRAUD_PLAN_MODE == 'deploy'
+        run: tar -xzf .build/application.tgz
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ vars.FRAUD_AWS_ROLE_ARN }}
+          allowed-account-ids: ${{ vars.FRAUD_AWS_ACCOUNT_ID }}
+          role-session-name: fraud-plan-${{ github.run_id }}
+      - name: Create reviewed Terraform plan
+        env:
+          TF_VAR_cursor_signing_key: ${{ secrets.FRAUD_CURSOR_SIGNING_KEY }}
+        run: make aws-plan
+      - name: Store encrypted plan for the protected apply job
+        if: inputs.operation != 'plan'
+        id: save
+        run: |
+          prefix="$FRAUD_TF_STATE_PREFIX/plans/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
+          filename="aws-$FRAUD_PLAN_MODE.tfplan"
+          for file in "$filename" "$filename.sha256"; do
+            aws s3 cp ".build/$file" "s3://$FRAUD_TF_STATE_BUCKET/$prefix/$file" --sse AES256 --only-show-errors
+          done
+          if [[ "$FRAUD_PLAN_MODE" = deploy ]]; then
+            aws s3 cp .build/aws-artifacts.sha256 "s3://$FRAUD_TF_STATE_BUCKET/$prefix/aws-artifacts.sha256" --sse AES256 --only-show-errors
+          fi
+          printf 'plan-prefix=%s\n' "$prefix" >> "$GITHUB_OUTPUT"
+          printf 'Review this plan job before approving the %s environment.\n\n' "$FRAUD_PLAN_MODE" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Revision `%s`\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    if: github.ref == 'refs/heads/main' && inputs.operation != 'plan'
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: ${{ inputs.operation == 'deploy' && 'aws-demo' || 'aws-destroy' }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      FRAUD_AWS_ACCOUNT_ID: ${{ vars.FRAUD_AWS_ACCOUNT_ID }}
+      FRAUD_TF_STATE_BUCKET: ${{ vars.FRAUD_TF_STATE_BUCKET }}
+      FRAUD_TF_STATE_PREFIX: ${{ vars.FRAUD_TF_STATE_PREFIX || 'fraud-demo' }}
+      TF_VAR_name_prefix: ${{ vars.FRAUD_NAME_PREFIX || 'fraud-demo' }}
+      TF_VAR_cursor_key_version: ${{ vars.FRAUD_CURSOR_KEY_VERSION || '1' }}
+      PLAN_PREFIX: ${{ needs.plan.outputs.plan-prefix }}
+    steps:
+      - name: Verify the approval and branch rules before requesting AWS credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVAL_ENVIRONMENT: ${{ inputs.operation == 'deploy' && 'aws-demo' || 'aws-destroy' }}
+        run: |
+          environment_api="repos/$GITHUB_REPOSITORY/environments/$APPROVAL_ENVIRONMENT"
+          api_version='X-GitHub-Api-Version: 2026-03-10'
+          gh api -H "$api_version" "$environment_api" | jq -e '
+            .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]?;
+                .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length > 0))
+          ' >/dev/null || {
+            echo 'This job needs a protected environment with an independent required reviewer.' >&2
+            exit 1
+          }
+          gh api -H "$api_version" --paginate --slurp "$environment_api/deployment-branch-policies" | jq -e '
+            [.[].branch_policies[] | {name,type}] == [{name:"main",type:"branch"}]
+          ' >/dev/null || {
+            echo 'Restrict this environment to the main branch before enabling the AWS apply job.' >&2
+            exit 1
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: '1.16.7'
+          terraform_wrapper: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.FRAUD_PLAN_MODE == 'deploy'
+        with:
+          name: application
+          path: .build
+      - name: Extract reviewed build artifacts
+        if: env.FRAUD_PLAN_MODE == 'deploy'
+        run: tar -xzf .build/application.tgz
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ vars.FRAUD_AWS_ROLE_ARN }}
+          allowed-account-ids: ${{ vars.FRAUD_AWS_ACCOUNT_ID }}
+          role-session-name: fraud-apply-${{ github.run_id }}
+          role-duration-seconds: 3600
+      - name: Download the reviewed plan
+        run: |
+          [[ -n "$PLAN_PREFIX" ]]
+          mkdir -p .build
+          filename="aws-$FRAUD_PLAN_MODE.tfplan"
+          for file in "$filename" "$filename.sha256"; do
+            aws s3 cp "s3://$FRAUD_TF_STATE_BUCKET/$PLAN_PREFIX/$file" ".build/$file" --only-show-errors
+          done
+          if [[ "$FRAUD_PLAN_MODE" = deploy ]]; then
+            aws s3 cp "s3://$FRAUD_TF_STATE_BUCKET/$PLAN_PREFIX/aws-artifacts.sha256" .build/aws-artifacts.sha256 --only-show-errors
+          fi
+      - name: Apply only the reviewed operation
+        env:
+          TF_VAR_cursor_signing_key: ${{ secrets.FRAUD_CURSOR_SIGNING_KEY }}
+          RESTORE_FIXTURES: ${{ secrets.FRAUD_RESTORE_FIXTURES_JSON }}
+        run: |
+          case "$FRAUD_PLAN_MODE" in
+            deploy) FRAUD_AWS_APPROVAL=deploy make aws-deploy ;;
+            destroy) FRAUD_AWS_APPROVAL=destroy make aws-destroy ;;
+            restore-destroy) FRAUD_AWS_APPROVAL=restore-destroy make aws-destroy ;;
+            restore)
+              [[ -n "$RESTORE_FIXTURES" ]]
+              umask 077
+              printf '%s\n' "$RESTORE_FIXTURES" > .build/restore-fixtures.json
+              FRAUD_RESTORE_FIXTURES=.build/restore-fixtures.json FRAUD_AWS_APPROVAL=restore-test make aws-restore-test
+              ;;
+            *) exit 2 ;;
+          esac

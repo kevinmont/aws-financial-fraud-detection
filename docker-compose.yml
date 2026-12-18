@@ -1,0 +1,76 @@
+name: fraud-demo-local
+
+x-worker: &worker
+  image: fraud-demo-python:local
+  build:
+    context: ./services/fraud-engine
+  environment: &worker-environment
+    FRAUD_LOCAL: "1"
+    LOCALSTACK_ENDPOINT: http://localstack:4566
+    TABLE_NAME: ${FRAUD_LOCAL_PREFIX:-fraud-demo-local}-transactions
+    WORK_QUEUE_NAME: ${FRAUD_LOCAL_PREFIX:-fraud-demo-local}-work
+    INGEST_DLQ_NAME: ${FRAUD_LOCAL_PREFIX:-fraud-demo-local}-ingest-pipe-dlq
+    ALERT_DLQ_NAME: ${FRAUD_LOCAL_PREFIX:-fraud-demo-local}-alert-pipe-dlq
+    ALERT_TOPIC_NAME: ${FRAUD_LOCAL_PREFIX:-fraud-demo-local}-alerts
+  depends_on:
+    localstack:
+      condition: service_healthy
+
+services:
+  localstack:
+    image: ${FRAUD_LOCALSTACK_IMAGE:-localstack/localstack:4.14.0@sha256:3ebc37595918b8accb852f8048fef2aff047d465167edd655528065b07bc364a}
+    environment:
+      SERVICES: dynamodb,dynamodbstreams,sqs,events,sns,sts
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+      SQS_ENDPOINT_STRATEGY: "off"
+      LOCALSTACK_HOST: 127.0.0.1:${FRAUD_LOCALSTACK_PORT:-4566}
+      DISABLE_EVENTS: "1"
+    ports:
+      - "127.0.0.1:${FRAUD_LOCALSTACK_PORT:-4566}:4566"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:4566/_localstack/health >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      start_period: 5s
+      retries: 30
+
+  transaction-api:
+    build: ./services/transaction-api
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      TABLE_NAME: ${FRAUD_LOCAL_PREFIX:-fraud-demo-local}-transactions
+      AWS_REGION: us-east-1
+      DYNAMODB_ENDPOINT: http://localstack:4566
+      CURSOR_SIGNING_KEY: local-demo-cursor-key-for-synthetic-data-only
+    ports:
+      - "127.0.0.1:${FRAUD_LOCAL_API_PORT:-8080}:8080"
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  stream-bridge:
+    <<: *worker
+    command: ["python", "-m", "fraud_engine.local", "bridge"]
+    environment:
+      <<: *worker-environment
+      LOCAL_ALERT_DIRECT: ${FRAUD_LOCAL_ALERT_DIRECT:-0}
+      BRIDGE_CHECKPOINT: /var/lib/fraud/bridge.sqlite
+    volumes:
+      - bridge-checkpoints:/var/lib/fraud
+
+  fraud-worker:
+    <<: *worker
+    command: ["python", "-m", "fraud_engine.local", "worker"]
+    environment:
+      <<: *worker-environment
+      FRAUD_LOCAL_FAIL_CORRELATION: ${FRAUD_LOCAL_FAIL_CORRELATION:-}
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${FRAUD_FRONTEND_PORT:-4200}:8080"
+    depends_on:
+      - transaction-api
+
+volumes:
+  bridge-checkpoints:

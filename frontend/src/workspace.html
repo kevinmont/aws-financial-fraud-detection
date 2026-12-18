@@ -1,0 +1,130 @@
+@if (error()) { <p role="alert" class="error">{{ error() }}</p> }
+
+@switch (screen) {
+  @case ('submit') {
+    <h1>New transaction</h1>
+    <p class="lede">Submit a synthetic payment for asynchronous fraud scoring.</p>
+    <form class="panel transaction-form" (ngSubmit)="submit()">
+      <div class="field-grid">
+        <label>Customer ID<input name="customer" [(ngModel)]="customerId" required maxlength="48"></label>
+        <label>Amount (USD)<input name="amount" [(ngModel)]="amount" required inputmode="decimal" maxlength="11"></label>
+        <label>Country
+          <select name="country" [(ngModel)]="country">
+            <option value="US">United States</option><option value="CA">Canada</option><option value="ZZ">Synthetic high-risk country</option>
+          </select>
+        </label>
+        <label>Merchant
+          <select name="merchant" [(ngModel)]="merchantId">
+            <option value="mrc-grocery">Grocery</option><option value="mrc-digital-assets">Digital assets</option>
+          </select>
+        </label>
+        <label>Device ID<input name="device" [(ngModel)]="deviceId" required maxlength="48"></label>
+      </div>
+      <div class="actions"><button type="submit" class="primary" [disabled]="busy()">{{ busy() ? 'Submitting…' : 'Submit transaction' }}</button></div>
+    </form>
+  }
+  @case ('history') {
+    <h1>Transaction history</h1>
+    <p class="lede">Review your submitted payments and their current status.</p>
+    <div class="panel table-wrap">
+      <table>
+        <thead><tr><th scope="col">Transaction</th><th scope="col">Submitted</th><th scope="col">Amount</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+          @for (row of history(); track row.transactionId) {
+            <tr>
+              <td><a [routerLink]="['/transactions', row.transactionId]">{{ row.transactionId.slice(0, 8) }}</a></td>
+              <td>{{ row.submittedAt | date:'MMM d, h:mm a' }}</td>
+              <td>{{ row.transaction.amountMinor / 100 | currency:'USD' }}</td>
+              <td><span class="status" [attr.data-status]="row.status">{{ row.status }}</span></td>
+            </tr>
+          } @empty { <tr><td colspan="4" class="empty">{{ busy() ? 'Loading transactions…' : 'No transactions on this page.' }}</td></tr> }
+        </tbody>
+      </table>
+      <div class="actions"><button type="button" class="secondary" [disabled]="busy()" (click)="page(null)">Refresh</button>
+        <button type="button" class="secondary" [disabled]="!cursor() || busy()" (click)="page(cursor())">Next page</button></div>
+    </div>
+  }
+  @case ('alerts') {
+    <h1>Fraud alerts</h1>
+    <p class="lede">View open reviews and committed fraud outcomes.</p>
+    <div class="filters" aria-label="Alert view">
+      <button type="button" [attr.aria-pressed]="alertView() === 'open-review'" [disabled]="busy()" (click)="changeView('open-review')">Open reviews</button>
+      <button type="button" [attr.aria-pressed]="alertView() === 'review'" [disabled]="busy()" (click)="changeView('review')">Initial reviews</button>
+      <button type="button" [attr.aria-pressed]="alertView() === 'rejected'" [disabled]="busy()" (click)="changeView('rejected')">Rejected</button>
+    </div>
+    <div class="panel table-wrap">
+      <table>
+        <thead><tr><th scope="col">Transaction</th><th scope="col">Scored</th><th scope="col">Outcome</th><th scope="col">Score</th></tr></thead>
+        <tbody>
+          @for (row of alerts(); track row.decisionId) {
+            <tr>
+              <td><a [routerLink]="['/transactions', row.transactionId]">{{ row.transactionId.slice(0, 8) }}</a></td>
+              <td>{{ row.evaluatedAt | date:'MMM d, h:mm a' }}</td>
+              <td><span class="status" [attr.data-status]="row.outcome">{{ row.outcome }}</span></td>
+              <td>{{ row.score }} / 100</td>
+            </tr>
+          } @empty { <tr><td colspan="4" class="empty">{{ busy() ? 'Loading alerts…' : 'No alerts on this page.' }}</td></tr> }
+        </tbody>
+      </table>
+      <div class="actions"><button type="button" class="secondary" [disabled]="busy()" (click)="page(null)">Refresh</button>
+        <button type="button" class="secondary" [disabled]="!cursor() || busy()" (click)="page(cursor())">Next page</button></div>
+    </div>
+  }
+  @case ('detail') {
+    <a class="back" routerLink="/transactions">← Transaction history</a>
+    <h1>Transaction detail</h1>
+    <p data-testid="transaction-id" class="reference">{{ transactionId }}</p>
+    @if (detail(); as item) {
+      <div class="detail-grid">
+        <section class="panel">
+          <div class="section-title"><h2>Transaction</h2>
+            <span class="status" data-testid="transaction-status" aria-live="polite" [attr.data-status]="item.status">{{ item.status }}</span>
+          </div>
+          <dl class="details">
+            <div><dt>Amount</dt><dd>{{ item.transaction.amountMinor / 100 | currency:'USD' }}</dd></div>
+            <div><dt>Customer ID</dt><dd>{{ item.transaction.customerId }}</dd></div>
+            <div><dt>Merchant</dt><dd>{{ item.transaction.merchantId }}</dd></div>
+            <div><dt>Device</dt><dd>{{ item.transaction.deviceId }}</dd></div>
+            <div><dt>Country</dt><dd>{{ item.transaction.country }}</dd></div>
+            <div><dt>Submitted</dt><dd>{{ item.submittedAt | date:'medium' }}</dd></div>
+          </dl>
+        </section>
+        <section class="panel">
+          <h2>Fraud decision</h2>
+          @if (item.decision; as decision) {
+            <p class="score" data-testid="decision-score">{{ decision.score }} <span>/ 100</span></p>
+            <p>Initial outcome <strong>{{ decision.outcome }}</strong></p>
+            <p class="muted">{{ decision.ruleVersion }} · {{ decision.evaluatedAt | date:'medium' }}</p>
+            <ul class="rules">
+              @for (rule of decision.triggeredRules; track rule) { <li>{{ rules[rule] || rule }}</li> }
+              @empty { <li>No rules triggered</li> }
+            </ul>
+          } @else {
+            <p class="muted">{{ waited() ? 'Evaluation is still pending.' : 'Waiting for the fraud engine to score this transaction.' }}</p>
+            @if (waited()) { <button type="button" class="secondary" (click)="refresh()">Refresh status</button> }
+          }
+        </section>
+      </div>
+      @if (item.status === 'REVIEW' && session.canReview()) {
+        <section class="panel review-panel">
+          <h2>Analyst review</h2>
+          <label>Reason
+            <select name="review-reason" [(ngModel)]="reviewReason">
+              <option value="SYNTHETIC_ACTIVITY_CONFIRMED">Synthetic activity confirmed</option>
+              <option value="SYNTHETIC_RISK_CONFIRMED">Synthetic risk confirmed</option>
+              <option value="INSUFFICIENT_EVIDENCE">Insufficient evidence</option>
+            </select>
+          </label>
+          <div class="actions"><button class="primary" type="button" [disabled]="busy()" (click)="review('APPROVE')">Approve transaction</button>
+            <button class="danger" type="button" [disabled]="busy()" (click)="review('REJECT')">Reject transaction</button></div>
+        </section>
+      }
+      @if (item.manualReview; as review) {
+        <section class="panel review-panel"><h2>Analyst review</h2><p>{{ review.action === 'APPROVE' ? 'Approved' : 'Rejected' }} · {{ review.reviewedAt | date:'medium' }}</p></section>
+      }
+    } @else if (!error()) {
+      <p aria-live="polite">Loading transaction…</p>
+      @if (waited()) { <button type="button" class="secondary" (click)="refresh()">Refresh status</button> }
+    }
+  }
+}
