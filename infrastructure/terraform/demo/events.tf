@@ -337,7 +337,12 @@ resource "aws_sns_topic_policy" "alerts" {
         Sid       = "RequireTLS"
         Effect    = "Deny"
         Principal = "*"
-        Action    = "sns:*"
+        # SNS topic policies accept individual topic actions, not the service wildcard.
+        Action = [
+          "sns:AddPermission", "sns:DeleteTopic", "sns:GetDataProtectionPolicy", "sns:GetTopicAttributes",
+          "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:Publish", "sns:PutDataProtectionPolicy",
+          "sns:RemovePermission", "sns:SetTopicAttributes", "sns:Subscribe"
+        ]
         Resource  = aws_sns_topic.alerts.arn
         Condition = { Bool = { "aws:SecureTransport" = "false", "aws:PrincipalIsAWSService" = "false" } }
       }
